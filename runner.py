@@ -32,7 +32,10 @@ class NoRedirect(HTTPRedirectHandler):
 def api(repo, path, token, data=None, missing=False):
     if not token or repo not in (SOURCE, RESEARCH, EVIDENCE) or (data is not None and repo != EVIDENCE):
         raise ValueError("invalid credential or destination")
-    req = Request(f"https://api.github.com/repos/{repo}/{path}",
+    url = f"https://api.github.com/repos/{repo}"
+    if path:
+        url += f"/{path}"
+    req = Request(url,
                   data=None if data is None else json.dumps(data).encode(),
                   headers={"Accept":"application/vnd.github+json","Authorization":f"Bearer {token}",
                            "X-GitHub-Api-Version":"2022-11-28","Content-Type":"application/json"},
