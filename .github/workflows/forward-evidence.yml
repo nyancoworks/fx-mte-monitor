@@ -11,7 +11,7 @@ jobs:
     if: github.repository == 'nyancoworks/fx-mte-monitor' && github.ref == 'refs/heads/main' && github.ref_protected && vars.MTE_FORWARD_EVIDENCE_ENABLED == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    environment: mte-forward-evidence
+    environment: mte-initial-acceptance
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
