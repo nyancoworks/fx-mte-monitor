@@ -1,0 +1,42 @@
+name: MTE initial acceptance
+on:
+  workflow_dispatch:
+    inputs:
+      real:
+        description: Run one private observation after approval and protection verification
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: mte-initial-acceptance
+  cancel-in-progress: false
+jobs:
+  synthetic:
+    if: github.repository == 'nyancoworks/fx-mte-monitor' && github.ref == 'refs/heads/main' && !inputs.real
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest -q
+  observation:
+    if: github.repository == 'nyancoworks/fx-mte-monitor' && github.ref == 'refs/heads/main' && github.ref_protected && inputs.real && vars.MTE_INITIAL_ACCEPTANCE_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: mte-initial-acceptance
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Read and prepare
+        env:
+          MTE_SOURCE_READ_TOKEN: ${{ secrets.MTE_SOURCE_READ_TOKEN }}
+          MTE_RESEARCH_READ_TOKEN: ${{ secrets.MTE_RESEARCH_READ_TOKEN }}
+          MTE_CODE_SHA: ${{ secrets.MTE_CODE_SHA }}
+        run: python3 runner.py prepare
+      - name: Publish privately
+        env:
+          MTE_RESULT_WRITE_TOKEN: ${{ secrets.MTE_RESULT_WRITE_TOKEN }}
+        run: python3 runner.py publish
