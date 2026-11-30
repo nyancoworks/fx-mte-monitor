@@ -15,8 +15,9 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(runner.decode(item),raw)
         with self.assertRaises(ValueError):
             runner.decode(dict(item,sha="0"*40))
-        with self.assertRaises(ValueError):
-            runner.api(runner.SOURCE,"contents/data/cache.json","dummy",{})
+        for repo in (runner.SOURCE, runner.RESEARCH):
+            with self.assertRaises(ValueError):
+                runner.api(repo, "contents/forbidden.json", "dummy", {})
 
     def test_duplicate_and_recovery(self):
         sha = "a"*40
@@ -31,4 +32,6 @@ class RunnerTest(unittest.TestCase):
                  patch.object(runner,"api",side_effect=OSError) as api:
                 self.assertFalse(runner.publish(p))
                 self.assertFalse(runner.publish(p))
-                self.assertEqual(api.call_count,1)
+                self.assertEqual(api.call_count, 1)
+                self.assertEqual(api.call_args.args[0], runner.EVIDENCE)
+                self.assertNotIn("sha", api.call_args.args[3])
