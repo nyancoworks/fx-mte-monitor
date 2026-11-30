@@ -1,15 +1,6 @@
 name: MTE M5 isolated trial
 on:
   workflow_dispatch:
-    inputs:
-      source_commit:
-        description: Immutable source commit SHA
-        required: true
-        type: string
-      detected_utc:
-        description: First observed commit time as UTC epoch seconds
-        required: true
-        type: string
 permissions:
   contents: read
   actions: read
@@ -18,7 +9,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   capture:
-    if: github.repository == 'nyancoworks/fx-mte-monitor' && github.ref == 'refs/heads/main' && github.ref_protected && github.actor == 'nyancoworks'
+    if: github.repository == 'nyancoworks/fx-mte-monitor' && github.ref == 'refs/heads/main' && github.ref_protected && github.run_attempt == 1 && github.actor == 'nyancoworks'
     environment: mte-initial-acceptance
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -37,8 +28,6 @@ jobs:
         env:
           MTE_SOURCE_READ_TOKEN: ${{ secrets.MTE_SOURCE_READ_TOKEN }}
           MTE_RESEARCH_READ_TOKEN: ${{ secrets.MTE_RESEARCH_READ_TOKEN }}
-          M5_SOURCE_COMMIT: ${{ inputs.source_commit }}
-          M5_DETECTED_UTC: ${{ inputs.detected_utc }}
         run: python3 m5_trial_entry.py prepare
       - name: Save isolated record
         env:
