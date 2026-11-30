@@ -19,25 +19,34 @@ PRIVATE_FILES = ("m5_isolated_capture.py", "m5_latency_trace.py", "intraday_80_p
                  "monitor_ny17.py", "quota_guard.py")
 
 
+
+class StaleCapture(ValueError):
+    pass
+
+
 def prepare(directory):
     directory.mkdir(mode=0o700)
-    commit = os.environ["M5_SOURCE_COMMIT"]
-    seen = int(os.environ["M5_DETECTED_UTC"])
     started = int(time())
+
     def stage_time(name):
         value = (directory.parent / f"mte-{name}.txt").read_text().strip()
         return int(datetime.fromisoformat(value).timestamp())
 
     dispatched, runner_started = stage_time("dispatch"), stage_time("runner")
-    if not runner.HEX.fullmatch(commit) or not 0 < seen <= dispatched <= runner_started <= started or started-seen >= 300:
-        raise ValueError("invalid detection")
+    if not 0 < dispatched <= runner_started <= started:
+        raise ValueError("invalid GitHub run timestamps")
     source_token = os.environ["MTE_SOURCE_READ_TOKEN"]
     research_token = os.environ["MTE_RESEARCH_READ_TOKEN"]
+    detection_started = int(time())
+    commit = runner.api(runner.SOURCE,"git/ref/heads/main",source_token)["object"]["sha"]
+    seen = int(time())
+    if not runner.HEX.fullmatch(commit) or not started <= detection_started <= seen:
+        raise ValueError("invalid source head observation")
     meta = json.loads(runner.file(runner.SOURCE,"data/source.json",commit,source_token))
     evaluated = meta["evaluated_at"]
     boundary = (evaluated//300+1)*300
-    if not 0 < evaluated <= seen <= started < boundary:
-        raise ValueError("freshness")
+    if type(evaluated) is not int or not 0 < evaluated <= seen < boundary:
+        raise StaleCapture("source evaluation is outside the current five-minute interval")
     items = runner.api(runner.SOURCE,f"contents/data?ref={commit}",source_token)
     blob = next(x["sha"] for x in items if x["name"]=="cache.json")
     if not runner.HEX.fullmatch(blob):
@@ -45,7 +54,7 @@ def prepare(directory):
     raw = runner.decode(runner.api(runner.SOURCE,f"git/blobs/{blob}",source_token))
     read = int(time())
     if read >= boundary:
-        raise ValueError("late read")
+        raise StaleCapture("source read finished at or after the next boundary")
     (directory/"cache.json").write_bytes(raw)
     args = dict(source_sha=commit,source_digest=hashlib.sha256(raw).hexdigest(),
                 evaluated=evaluated,commit_seen=seen,read_at=read)
@@ -60,8 +69,9 @@ def prepare(directory):
                    env={"PATH":os.defpath},stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
                    timeout=20,check=True)
     (directory/"cache.json").unlink()
-    metrics = dict(evaluated=evaluated,detected=seen,dispatched=dispatched,runner_started=runner_started,prepare_started=started,
-                   read_complete=read,verified=int(time()),requests=5+len(PRIVATE_FILES))
+    metrics = dict(evaluated=evaluated,detected=seen,dispatched=dispatched,runner_started=runner_started,
+                   prepare_started=started,detection_started=detection_started,
+                   read_complete=read,verified=int(time()),requests=6+len(PRIVATE_FILES))
     (directory/"metrics.json").write_text(json.dumps(metrics))
 
 
@@ -113,12 +123,15 @@ def publish(directory):
         raise ValueError("trial readback mismatch")
     boundary = (metrics["evaluated"]//300+1)*300
     # Public output deliberately omits commit, price source, and exact wall times.
-    stages = dict(detect_to_dispatch=metrics["dispatched"]-metrics["detected"],
+    stages = dict(pre_dispatch_detection=None,
                   runner_queue=metrics["runner_started"]-metrics["dispatched"],
                   runner_setup=metrics["prepare_started"]-metrics["runner_started"],
-                  prepare_to_read=metrics["read_complete"]-metrics["prepare_started"],
+                  runner_detection=metrics["detected"]-metrics["detection_started"],
+                  pinned_head_to_read=metrics["read_complete"]-metrics["detected"],
                   validation=metrics["verified"]-metrics["read_complete"],
                   save=saved_at-metrics["verified"],readback=int(time())-saved_at,
+                  evaluation_to_save=saved_at-metrics["evaluated"],
+                  read_before_boundary=metrics["read_complete"]<boundary,
                   saved_before_boundary=saved_at<boundary,github_requests=requests)
     print(json.dumps(stages,sort_keys=True))
 
@@ -127,6 +140,12 @@ if __name__ == "__main__":
     try:
         folder = Path(os.environ["RUNNER_TEMP"])/"mte-m5-trial"
         {"prepare":prepare,"publish":publish}[sys.argv[1]](folder)
+    except StaleCapture as error:
+        print(f"MTE trial stopped: {error}.")
+        sys.exit(1)
+    except HTTPError as error:
+        print(f"MTE trial stopped: GitHub HTTP {error.code}; repository details restricted.")
+        sys.exit(1)
     except Exception:
         print("MTE trial stopped; public diagnostics restricted.")
         sys.exit(1)
