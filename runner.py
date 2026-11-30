@@ -14,7 +14,8 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 OWNER = "nyancoworks"
 SOURCE = f"{OWNER}/fx-monitor-data"
 RESEARCH = f"{OWNER}/fx-mte-research"
-OUTPUT = "mte-observations"
+EVIDENCE = f"{OWNER}/fx-mte-evidence"
+OUTPUT = "main"
 HEX = re.compile(r"[0-9a-f]{40}")
 FILES = ("public_runner_entry.py", "accept_monitor_real.py", "audit_ny17.py",
          "monitor_foundation.py", "monitor_ny17.py", "quota_guard.py",
@@ -29,7 +30,7 @@ class NoRedirect(HTTPRedirectHandler):
 
 
 def api(repo, path, token, data=None, missing=False):
-    if not token or repo not in (SOURCE, RESEARCH) or (data is not None and repo != RESEARCH):
+    if not token or repo not in (SOURCE, RESEARCH, EVIDENCE) or (data is not None and repo != EVIDENCE):
         raise ValueError("invalid credential or destination")
     req = Request(f"https://api.github.com/repos/{repo}/{path}",
                   data=None if data is None else json.dumps(data).encode(),
@@ -70,7 +71,7 @@ def receipt_path(sha):
 
 
 def existing(sha, token):
-    result = api(RESEARCH,f"contents/{receipt_path(sha)}?ref={OUTPUT}",token,missing=True)
+    result = api(EVIDENCE,f"contents/{receipt_path(sha)}?ref={OUTPUT}",token,missing=True)
     if result is None:
         return False
     record = json.loads(decode(result))
@@ -91,8 +92,6 @@ def prepare(directory):
     if not HEX.fullmatch(pin):
         raise ValueError("invalid research pin")
     head = api(SOURCE,"git/ref/heads/main",source_token)["object"]["sha"]
-    if existing(head,read_token):
-        return False
     source = json.loads(file(SOURCE,"data/source.json",head,source_token))
     files = api(SOURCE,f"contents/data?ref={head}",source_token)
     cache_oid = next(f["sha"] for f in files if f["name"]=="cache.json")
@@ -133,13 +132,16 @@ def publish(directory):
     if existing(sha,token):
         return False
     try:
-        api(RESEARCH,target,token,{"branch":OUTPUT,"message":"Record research observation",
-                                    "content":base64.b64encode(data).decode()})
+        result = api(EVIDENCE, target, token, {
+            "branch": OUTPUT, "message": "Record research observation",
+            "content": base64.b64encode(data).decode(),
+        })
     except (HTTPError,OSError):
         if existing(sha,token):
             return False
         raise
-    if not existing(sha,token):
+    commit = result["commit"]["sha"]
+    if not HEX.fullmatch(commit) or file(EVIDENCE, receipt_path(sha), commit, token) != data:
         raise ValueError("unverified publication")
     return True
 
