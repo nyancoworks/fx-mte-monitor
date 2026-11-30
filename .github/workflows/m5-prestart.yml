@@ -1,0 +1,32 @@
+name: MTE M5 finite natural-slot trial
+on:
+  workflow_dispatch:
+    inputs:
+      slot:
+        description: Approved natural collection slot in JST
+        required: true
+        type: string
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: mte-m5-prestart
+  cancel-in-progress: false
+jobs:
+  capture:
+    if: github.repository == 'nyancoworks/fx-mte-monitor' && github.ref == 'refs/heads/main' && github.ref_protected && github.run_attempt == 1 && github.actor == 'nyancoworks'
+    environment: mte-initial-acceptance
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Capture natural source and verify private evidence
+        env:
+          MTE_M5_SLOT: ${{ inputs.slot }}
+          MTE_M5_TRIAL_SLOTS: ${{ vars.MTE_M5_TRIAL_SLOTS }}
+          GH_TOKEN: ${{ github.token }}
+          MTE_SOURCE_READ_TOKEN: ${{ secrets.MTE_SOURCE_READ_TOKEN }}
+          MTE_RESULT_WRITE_TOKEN: ${{ secrets.MTE_RESULT_WRITE_TOKEN }}
+        run: python3 m5_prestart.py
