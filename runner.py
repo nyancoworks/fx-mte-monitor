@@ -86,16 +86,20 @@ def validate(record,sha):
 
 
 def prepare(directory):
+    print("MTE prepare: configuration", flush=True)
     source_token = os.environ["MTE_SOURCE_READ_TOKEN"]
     read_token = os.environ["MTE_RESEARCH_READ_TOKEN"]
     pin = os.environ["MTE_CODE_SHA"]
     if not HEX.fullmatch(pin):
         raise ValueError("invalid research pin")
+    print("MTE prepare: source metadata", flush=True)
     head = api(SOURCE,"git/ref/heads/main",source_token)["object"]["sha"]
     source = json.loads(file(SOURCE,"data/source.json",head,source_token))
+    print("MTE prepare: source cache", flush=True)
     files = api(SOURCE,f"contents/data?ref={head}",source_token)
     cache_oid = next(f["sha"] for f in files if f["name"]=="cache.json")
     raw = decode(api(SOURCE,f"git/blobs/{cache_oid}",source_token))
+    print("MTE prepare: freshness", flush=True)
     observed = int(datetime.now(timezone.utc).timestamp())
     if not 0 <= observed-source["evaluated_at"] <= 900:
         raise ValueError("source is stale")
@@ -103,16 +107,19 @@ def prepare(directory):
     meta = {"source_sha":head,"cache_blob":cache_oid,"observed_at":observed,
             "evaluated_at":source["evaluated_at"],"source_run":source["run_id"],"research_sha":pin}
     (directory/"source.json").write_text(json.dumps(meta))
+    print("MTE prepare: pinned research files", flush=True)
     code = directory/"code"
     code.mkdir()
     for name in FILES:
         (code/name).write_bytes(file(RESEARCH,name,pin,read_token))
+    print("MTE prepare: private calculation", flush=True)
     subprocess.run([sys.executable,"-I","-c",
                     "import runpy,sys; sys.path.insert(0,sys.argv.pop(1)); "
                     "runpy.run_path(sys.path[0]+'/public_runner_entry.py',run_name='__main__')",
                     str(code),str(directory)],
                    cwd=directory,env={"PATH":os.defpath},stdout=subprocess.DEVNULL,
                    stderr=subprocess.DEVNULL,timeout=90,check=True)
+    print("MTE prepare: receipt validation", flush=True)
     output = json.loads((directory/"receipt.json").read_bytes())
     validate(output,head)
     return True
