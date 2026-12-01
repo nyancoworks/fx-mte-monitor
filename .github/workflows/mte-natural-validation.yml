@@ -1,0 +1,259 @@
+name: MTE 64-series natural validation
+on:
+  workflow_dispatch:
+  workflow_run:
+    workflows: [MTE forward evidence]
+    branches: [main]
+    types: [completed]
+permissions:
+  contents: read
+concurrency:
+  group: mte-natural-${{ github.event.workflow_run.id || github.run_id }}
+  cancel-in-progress: false
+jobs:
+  public-log-test:
+    if: github.event_name == 'workflow_dispatch' && github.repository_id == '1477201831' && github.ref == 'refs/heads/main' && github.ref_protected
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Test public log boundary
+        run: |
+          python3 - <<'PY'
+          """Public GitHub Actions entry point. Child output stays off runner logs."""
+          
+          from base64 import b64encode
+          from pathlib import Path
+          import os
+          import re
+          import signal
+          import subprocess
+          import tempfile
+          
+          
+          class LaunchFailed(Exception):
+              pass
+          
+          
+          def quiet_run(args, *, cwd, env, timeout):
+              with subprocess.Popen(args, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                    start_new_session=True) as process:
+                  try:
+                      if process.wait(timeout=timeout):
+                          raise LaunchFailed
+                  except (subprocess.TimeoutExpired, KeyboardInterrupt):
+                      try:
+                          os.killpg(process.pid, signal.SIGKILL)
+                      except ProcessLookupError:
+                          pass
+                      process.wait()
+                      raise LaunchFailed from None
+          
+          
+          def run():
+              settings = os.environ
+              revision = settings["MTE_NATURAL_REVISION"]
+              repo = settings["MTE_RESEARCH_REPOSITORY"]
+              if not re.fullmatch(r"[a-f0-9]{40}", revision):
+                  raise LaunchFailed
+              if not re.fullmatch(r"[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+", repo):
+                  raise LaunchFailed
+              basic = b64encode(("x-access-token:" + settings["MTE_RESEARCH_READ_TOKEN"]).encode()).decode()
+              with tempfile.TemporaryDirectory(prefix="mte-natural-") as directory:
+                  base = {"PATH": settings["PATH"], "HOME": directory, "LANG": "C.UTF-8"}
+                  git_env = dict(base, GIT_TERMINAL_PROMPT="0", GIT_CONFIG_NOSYSTEM="1",
+                                 GIT_CONFIG_COUNT="2", GIT_CONFIG_KEY_0="http.extraHeader",
+                                 GIT_CONFIG_KEY_1="http.followRedirects", GIT_CONFIG_VALUE_1="false",
+                                 GIT_CONFIG_VALUE_0="Authorization: Basic " + basic)
+                  quiet_run(["git", "init", "--quiet"], cwd=directory, env=base, timeout=5)
+                  quiet_run(["git", "fetch", "--quiet", "--no-tags", "--depth=1",
+                             f"https://github.com/{repo}.git", revision],
+                            cwd=directory, env=git_env, timeout=40)
+                  quiet_run(["git", "checkout", "--quiet", "--detach", revision],
+                            cwd=directory, env=base, timeout=10)
+                  private = {key: settings[key] for key in ("MTE_SOURCE_READ_TOKEN", "MTE_RESULT_WRITE_TOKEN",
+                                                             "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT")}
+                  code = Path(directory) / "research" / "market_structure_lab"
+                  quiet_run(["python3", "-B", str(code / "actions" / "natural_entry.py")],
+                            cwd=directory, env=dict(base, **private, PYTHONPATH=f"{directory}:{code}"),
+                            timeout=290)
+          
+          
+          def selftest():
+              import sys
+              with tempfile.TemporaryDirectory() as working:
+                  child = ("import sys,time; marker=''.join(['MTE_', 'PRIVATE_', 'LEAK_', 'PROBE']); "
+                           "print(marker); print('::debug::'+marker, file=sys.stderr); ")
+                  for tail, fails, timeout in (("sys.exit(0)", False, 3),
+                                               ("raise PermissionError(marker)", True, 3),
+                                               ("time.sleep(3)", True, .2)):
+                      failed = False
+                      try:
+                          quiet_run([sys.executable, "-c", child + tail], cwd=working,
+                                    env={"PATH": os.environ["PATH"]}, timeout=timeout)
+                      except LaunchFailed:
+                          failed = True
+                      if failed != fails:
+                          raise LaunchFailed
+              print("MTE public log self-test verified", flush=True)
+          
+          
+          def main():
+              try:
+                  signal.signal(signal.SIGTERM, lambda *_: signal.raise_signal(signal.SIGINT))
+                  if os.environ.get('GITHUB_EVENT_NAME') == 'workflow_dispatch':
+                      selftest()
+                      return 0
+                  run()
+              except (Exception, KeyboardInterrupt):
+                  print("MTE natural validation did not verify", flush=True)
+                  return 1
+              print("MTE natural validation verified", flush=True)
+              return 0
+          
+          
+          if __name__ == "__main__":
+              raise SystemExit(main())
+          PY
+  natural:
+    if: >-
+      github.event_name == 'workflow_run' &&
+      github.repository_id == '1477201831' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      vars.MTE_NATURAL_VALIDATION_ENABLED == 'true' &&
+      github.event.workflow_run.workflow_id == 435181194 &&
+      github.event.workflow_run.path == '.github/workflows/forward-evidence.yml' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'workflow_dispatch' &&
+      github.event.workflow_run.head_repository.id == 1477201831 &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.run_attempt == 1
+    runs-on: ubuntu-24.04
+    environment: mte-initial-acceptance
+    timeout-minutes: 7
+    steps:
+      - name: Check observation window
+        id: window
+        run: |
+          python3 - <<'PY'
+          from datetime import datetime, timedelta
+          import json, os
+          from zoneinfo import ZoneInfo
+          jst = ZoneInfo("Asia/Tokyo")
+          now = datetime.now(jst)
+          with open(os.environ["GITHUB_EVENT_PATH"]) as source:
+              run = json.load(source)["workflow_run"]
+          created = datetime.fromisoformat(run["created_at"].replace("Z", "+00:00")).astimezone(jst)
+          target = created.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
+          ready = (target.weekday() < 5 and target.hour in (18, 19, 20)
+                   and -120 <= (created - target).total_seconds() < 0
+                   and -120 <= (now - target).total_seconds() < 300)
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              print("selected=" + ("true" if ready else "false"), file=output)
+          PY
+      - name: Verify private research evidence
+        if: steps.window.outputs.selected == 'true'
+        env:
+          MTE_NATURAL_REVISION: ${{ secrets.MTE_NATURAL_REVISION }}
+          MTE_RESEARCH_REPOSITORY: ${{ secrets.MTE_RESEARCH_REPOSITORY }}
+          MTE_RESEARCH_READ_TOKEN: ${{ secrets.MTE_RESEARCH_READ_TOKEN }}
+          MTE_SOURCE_READ_TOKEN: ${{ secrets.MTE_SOURCE_READ_TOKEN }}
+          MTE_RESULT_WRITE_TOKEN: ${{ secrets.MTE_RESULT_WRITE_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          """Public GitHub Actions entry point. Child output stays off runner logs."""
+          
+          from base64 import b64encode
+          from pathlib import Path
+          import os
+          import re
+          import signal
+          import subprocess
+          import tempfile
+          
+          
+          class LaunchFailed(Exception):
+              pass
+          
+          
+          def quiet_run(args, *, cwd, env, timeout):
+              with subprocess.Popen(args, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                    start_new_session=True) as process:
+                  try:
+                      if process.wait(timeout=timeout):
+                          raise LaunchFailed
+                  except (subprocess.TimeoutExpired, KeyboardInterrupt):
+                      try:
+                          os.killpg(process.pid, signal.SIGKILL)
+                      except ProcessLookupError:
+                          pass
+                      process.wait()
+                      raise LaunchFailed from None
+          
+          
+          def run():
+              settings = os.environ
+              revision = settings["MTE_NATURAL_REVISION"]
+              repo = settings["MTE_RESEARCH_REPOSITORY"]
+              if not re.fullmatch(r"[a-f0-9]{40}", revision):
+                  raise LaunchFailed
+              if not re.fullmatch(r"[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+", repo):
+                  raise LaunchFailed
+              basic = b64encode(("x-access-token:" + settings["MTE_RESEARCH_READ_TOKEN"]).encode()).decode()
+              with tempfile.TemporaryDirectory(prefix="mte-natural-") as directory:
+                  base = {"PATH": settings["PATH"], "HOME": directory, "LANG": "C.UTF-8"}
+                  git_env = dict(base, GIT_TERMINAL_PROMPT="0", GIT_CONFIG_NOSYSTEM="1",
+                                 GIT_CONFIG_COUNT="2", GIT_CONFIG_KEY_0="http.extraHeader",
+                                 GIT_CONFIG_KEY_1="http.followRedirects", GIT_CONFIG_VALUE_1="false",
+                                 GIT_CONFIG_VALUE_0="Authorization: Basic " + basic)
+                  quiet_run(["git", "init", "--quiet"], cwd=directory, env=base, timeout=5)
+                  quiet_run(["git", "fetch", "--quiet", "--no-tags", "--depth=1",
+                             f"https://github.com/{repo}.git", revision],
+                            cwd=directory, env=git_env, timeout=40)
+                  quiet_run(["git", "checkout", "--quiet", "--detach", revision],
+                            cwd=directory, env=base, timeout=10)
+                  private = {key: settings[key] for key in ("MTE_SOURCE_READ_TOKEN", "MTE_RESULT_WRITE_TOKEN",
+                                                             "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT")}
+                  code = Path(directory) / "research" / "market_structure_lab"
+                  quiet_run(["python3", "-B", str(code / "actions" / "natural_entry.py")],
+                            cwd=directory, env=dict(base, **private, PYTHONPATH=f"{directory}:{code}"),
+                            timeout=290)
+          
+          
+          def selftest():
+              import sys
+              with tempfile.TemporaryDirectory() as working:
+                  child = ("import sys,time; marker=''.join(['MTE_', 'PRIVATE_', 'LEAK_', 'PROBE']); "
+                           "print(marker); print('::debug::'+marker, file=sys.stderr); ")
+                  for tail, fails, timeout in (("sys.exit(0)", False, 3),
+                                               ("raise PermissionError(marker)", True, 3),
+                                               ("time.sleep(3)", True, .2)):
+                      failed = False
+                      try:
+                          quiet_run([sys.executable, "-c", child + tail], cwd=working,
+                                    env={"PATH": os.environ["PATH"]}, timeout=timeout)
+                      except LaunchFailed:
+                          failed = True
+                      if failed != fails:
+                          raise LaunchFailed
+              print("MTE public log self-test verified", flush=True)
+          
+          
+          def main():
+              try:
+                  signal.signal(signal.SIGTERM, lambda *_: signal.raise_signal(signal.SIGINT))
+                  if os.environ.get('GITHUB_EVENT_NAME') == 'workflow_dispatch':
+                      selftest()
+                      return 0
+                  run()
+              except (Exception, KeyboardInterrupt):
+                  print("MTE natural validation did not verify", flush=True)
+                  return 1
+              print("MTE natural validation verified", flush=True)
+              return 0
+          
+          
+          if __name__ == "__main__":
+              raise SystemExit(main())
+          PY
