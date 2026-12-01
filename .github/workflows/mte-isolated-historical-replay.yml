@@ -1,0 +1,40 @@
+name: MTE isolated historical replay
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: mte-isolated-delivery-replay
+  cancel-in-progress: false
+jobs:
+  replay:
+    if: github.repository == 'nyancoworks/fx-mte-monitor' && github.ref == 'refs/heads/main' && github.ref_protected && vars.MTE_DELIVERY_REPLAY_ENABLED == 'true'
+    environment: mte-initial-acceptance
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Validate replay inputs
+        env:
+          REVISION: ${{ vars.MTE_DELIVERY_RESEARCH_SHA }}
+          OBSERVATION_COMMIT: ${{ vars.MTE_DELIVERY_REPLAY_OBSERVATION }}
+        run: '[[ "$REVISION" =~ ^[a-f0-9]{40}$ && "$OBSERVATION_COMMIT" =~ ^[a-f0-9]{40}$ ]]'
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: nyancoworks/fx-mte-research
+          ref: ${{ vars.MTE_DELIVERY_RESEARCH_SHA }}
+          token: ${{ secrets.MTE_RESEARCH_READ_TOKEN }}
+          persist-credentials: false
+      - name: Verify private replay
+        env:
+          SLOT: ${{ vars.MTE_DELIVERY_REPLAY_SLOT }}
+          OBSERVATION_COMMIT: ${{ vars.MTE_DELIVERY_REPLAY_OBSERVATION }}
+          MTE_SOURCE_READ_TOKEN: ${{ secrets.MTE_SOURCE_READ_TOKEN }}
+          MTE_RESULT_WRITE_TOKEN: ${{ secrets.MTE_RESULT_WRITE_TOKEN }}
+          PYTHONPATH: .:research/market_structure_lab
+        run: |
+          if python3 research/market_structure_lab/actions/research_delivery_worker.py "$SLOT" "$OBSERVATION_COMMIT" --replay >/dev/null 2>&1; then
+            echo 'Private replay verified'
+          else
+            echo 'Private replay failed'
+            exit 1
+          fi
