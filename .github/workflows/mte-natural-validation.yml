@@ -7,6 +7,7 @@ on:
     types: [completed]
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: mte-natural-${{ github.event.workflow_run.id || github.run_id }}
   cancel-in-progress: false
@@ -127,17 +128,20 @@ jobs:
       github.event.workflow_run.event == 'workflow_dispatch' &&
       github.event.workflow_run.head_repository.id == 1477201831 &&
       github.event.workflow_run.head_branch == 'main' &&
-      github.event.workflow_run.run_attempt == 1
+      github.event.workflow_run.run_attempt == 1 && github.run_attempt == 1
     runs-on: ubuntu-24.04
     environment: mte-initial-acceptance
     timeout-minutes: 7
     steps:
       - name: Check observation window
         id: window
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           python3 - <<'PY'
           from datetime import datetime, timedelta
           import json, os
+          from urllib.request import Request, urlopen
           from zoneinfo import ZoneInfo
           jst = ZoneInfo("Asia/Tokyo")
           now = datetime.now(jst)
@@ -148,6 +152,21 @@ jobs:
           ready = (target.weekday() < 5 and target.hour in (18, 19, 20)
                    and -120 <= (created - target).total_seconds() < 0
                    and -120 <= (now - target).total_seconds() < 300)
+          if ready:
+              run_id = int(run["id"])
+              request = Request(
+                  f"https://api.github.com/repos/nyancoworks/fx-mte-monitor/actions/runs/{run_id}/attempts/1/jobs",
+                  headers={"Authorization": "Bearer " + os.environ["GH_TOKEN"],
+                           "Accept": "application/vnd.github+json"},
+              )
+              try:
+                  with urlopen(request, timeout=8) as response:
+                      jobs = json.load(response)
+                  ready = any(job["name"] == "observation" and job["conclusion"] == "success"
+                              for job in jobs["jobs"])
+              except Exception:
+                  print("MTE public observation status check failed")
+                  raise SystemExit(1) from None
           with open(os.environ["GITHUB_OUTPUT"], "a") as output:
               print("selected=" + ("true" if ready else "false"), file=output)
           PY
